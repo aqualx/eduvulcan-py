@@ -1,0 +1,208 @@
+# eduvulcan-api (Python)
+
+Async Python client for the **eduVULCAN** mobile Hebe API, designed to power native Home Assistant integrations and standalone async scripts.
+
+> **Disclaimer:** Unofficial client, not affiliated with or endorsed by VULCAN sp. z o.o. Use only to read your own student/parent data in accordance with eduVULCAN terms. Never commit `ap.txt` or `session.json` (they contain your private RSA key and session tokens).
+
+## Installation
+
+```bash
+cd eduvulcan-py
+python -m pip install -e .
+```
+
+Optional extras:
+- **Browser capture** (semi-automated `/api/ap` extraction via Playwright):
+  ```bash
+  python -m pip install -e ".[browser]"
+  python -m playwright install chromium
+  ```
+- **Development / tests**:
+  ```bash
+  python -m pip install -e ".[dev]"
+  ```
+
+---
+
+## How to Get Tokens (One-Time Device Registration)
+
+eduVULCAN does not provide a public OAuth/password API. Like the official mobile app, `eduvulcan-py` generates a local RSA-2048 keypair + X.509 certificate and registers it as a trusted device using a short-lived payload from `https://eduvulcan.pl/api/ap`.
+
+Once registered (`bootstrap()`), the device keypair works long-term and `EduVulcanClient` **automatically refreshes expired JWTs** via `Bearer AccessToken`—you only need `/api/ap` once (unless the session is revoked).
+
+### Option A: Manual Browser Copy (No Extra Dependencies)
+1. Log in to `https://eduvulcan.pl` in your browser (including any 2FA/passkey).
+2. In the same logged-in browser, open `https://eduvulcan.pl/api/ap` (the page looks blank because the payload is in a hidden `<input>`). Press `Ctrl+U` (**View Page Source**), copy everything (`Ctrl+A`, `Ctrl+C`), and save it to `ap.txt`.
+4. Register immediately (the `/api/ap` token expires after a few minutes):
+   ```bash
+   python -m eduvulcan.cli bootstrap ap.txt
+   ```
+
+### Option B: Semi-Automated Browser Capture (Playwright)
+Opens a visible Chromium window so you can log in normally (including 2FA/passkeys), then automatically captures `/api/ap` and registers the device:
+
+```bash
+python -m eduvulcan.cli browser-bootstrap --save-ap ap.txt
+```
+
+Or in Python:
+```python
+from eduvulcan.auth.browser import capture_ap_via_browser
+
+ap_raw = await capture_ap_via_browser()
+students = await client.bootstrap(ap_raw)
+```
+
+---
+
+## Supported APIs (`EduVulcanClient`)
+
+All methods are `async` and accept an optional `pupil_id: int | None = None` (defaults to the first student on the account).
+
+| Method | Underlying Endpoint | Notes |
+| :--- | :--- | :--- |
+| `bootstrap(ap_raw)` | `register/jwt`, `register/hebe` | One-time device registration from `/api/ap` HTML/JSON/dict |
+| `ensure_valid_tokens()` | `https://eduvulcan.pl/api/ap` | Automatically checks JWT `exp` and refreshes if needed |
+| `get_students(refresh=False)` | `register/hebe?mode=2` | Lists registered `Student` objects |
+| `get_grades(pupil_id, period_id=None)` | `grade/byPupil` | Current period grades |
+| `get_grades_summary(pupil_id, period_id=None)` | `grade/summary/byPupil` | Official predicted/final term grades per subject |
+| `get_grades_average(pupil_id, period_id=None)` | `grade/average/byPupil` | Official calculated subject averages |
+| `get_schedule(pupil_id, date_from=None, date_to=None)` | `schedule/byPupil` | Timetable (defaults to today); use `merge_schedule_changes()` to apply changes |
+| `get_schedule_changes(pupil_id, date_from=None, date_to=None)` | `schedule/changes/byPupil` | Substitutions, cancellations, and timetable changes (`ScheduleChange`) |
+| `get_homework(pupil_id, date_from=None, date_to=None)` | `homework/byPupil` | Homework assignments |
+| `get_exams(pupil_id, date_from=None, date_to=None)` | `exam/byPupil` | Exams and quizzes |
+| `get_attendance(pupil_id, date_from=None, date_to=None)` | `lesson/byPupil` | Attendance records and lesson topics |
+| `get_messages(pupil_id, folder=MessageFolder.RECEIVED)` | `messages/received/byBox` | `RECEIVED (1)`, `SENT (2)`, `DELETED (3)` |
+| `get_lucky_number(pupil_id, day=None)` | `school/lucky` | Raises `EndpointNotSupportedError` on HTTP 404 (e.g. Lublin) |
+| `get_addressbook(pupil_id)` | `addressbook/byPerson` | Raises `EndpointNotSupportedError` on HTTP 404 (e.g. Lublin) |
+| `get_messageboxes(pupil_id)` | `messagebox/byPerson` | Lists message boxes for the account |
+| `get_internal_time(pupil_id)` | `internal/time` | Server time synchronization |
+
+---
+
+## How to Use
+
+### 1. Basic Async Client
+
+```python
+import asyncio
+from datetime import date, timedelta
+from eduvulcan import EduVulcanClient, JsonFileStorage
+
+async def main() -> None:
+    storage = JsonFileStorage("session.json")
+    async with EduVulcanClient(storage=storage) as client:
+        # First run only:
+        # await client.bootstrap(ap_html_or_json)
+
+        students = await client.get_students()
+        pupil_id = students[0].pupil_id
+
+        grades = await client.get_grades(pupil_id)
+        schedule = await client.get_schedule(
+            pupil_id,
+            date_from=date.today(),
+            date_to=date.today() + timedelta(days=7),
+        )
+        print(f"Grades: {len(grades)}, Lessons: {len(schedule)}")
+
+asyncio.run(main())
+```
+
+### 2. Polling & Event Subscriptions (`EduVulcanPoller`)
+
+```python
+import asyncio
+from eduvulcan import EduVulcanClient, EduVulcanPoller, EventType, JsonFileStorage, PollIntervals
+
+async def main() -> None:
+    storage = JsonFileStorage("session.json")
+    async with EduVulcanClient(storage=storage) as client:
+        poller = EduVulcanPoller(
+            client,
+            intervals=PollIntervals(grades=900, schedule=900, messages=600),
+        )
+
+        poller.subscribe(EventType.GRADE_ADDED, lambda e: print("New grade:", e.data))
+        poller.subscribe(EventType.SCHEDULE_CHANGED, lambda e: print("Schedule change:", e.data))
+        poller.subscribe(EventType.AUTH_REAUTH_REQUIRED, lambda e: print("Reauth needed:", e.data))
+
+        poller.start()
+        await asyncio.sleep(3600)
+        await poller.stop()
+
+asyncio.run(main())
+```
+
+Available `EventType` values:
+`GRADE_ADDED`, `GRADE_UPDATED`, `SCHEDULE_CHANGED`, `HOMEWORK_ADDED`, `EXAM_ADDED`, `ATTENDANCE_UPDATED`, `MESSAGE_RECEIVED`, `LUCKY_NUMBER_UPDATED`, `AUTH_REAUTH_REQUIRED`.
+
+### 3. Home Assistant Integration Pattern
+
+Use `CallbackStorage` + Home Assistant's shared `aiohttp.ClientSession` (`async_get_clientsession(hass)`), and catch `ReauthRequiredError` to trigger `ConfigEntryAuthFailed`:
+
+```python
+from eduvulcan import CallbackStorage, EduVulcanClient, ReauthRequiredError
+
+storage = CallbackStorage(
+    loader=lambda: store.async_load(),
+    saver=lambda data: store.async_save(data),
+)
+client = EduVulcanClient(
+    storage=storage,
+    http_session=async_get_clientsession(hass),
+)
+```
+
+### 4. CLI Commands
+
+```bash
+# Register device from saved /api/ap file
+python -m eduvulcan.cli bootstrap ap.txt
+
+# Register device via visible Chromium login
+python -m eduvulcan.cli browser-bootstrap --save-ap ap.txt
+
+# List registered students
+python -m eduvulcan.cli students
+
+# Run live read smoke test against all endpoints
+python -m eduvulcan.cli smoke
+python -m eduvulcan.cli smoke --browser
+```
+
+---
+
+## Testing
+
+Run test commands from the repository root (the directory containing `pyproject.toml`).
+
+### Linux / macOS (`bash`)
+
+```bash
+# Unit tests (mocked HTTP, no account needed)
+python -m pytest --ignore=tests/test_live_integration.py -v
+
+# Live integration test against a real account
+EDUVULCAN_AP_FILE="$PWD/ap.txt" EDUVULCAN_SESSION_FILE="$PWD/session.json" python -m pytest tests/test_live_integration.py -v
+```
+
+### Windows PowerShell (`pwsh`)
+
+```powershell
+# Unit tests (mocked HTTP, no account needed)
+python -m pytest --ignore=tests/test_live_integration.py -v
+
+# Live integration test against a real account
+$env:EDUVULCAN_AP_FILE = "ap.txt"
+$env:EDUVULCAN_SESSION_FILE = "session.json"
+python -m pytest tests/test_live_integration.py -v
+```
+
+---
+
+## Acknowledgements
+
+This project was inspired by:
+- **09kz-eduvulcan-api** — TypeScript REST API for eduVULCAN
+- **[kapi2289/vulcan-api](https://github.com/kapi2289/vulcan-api)** — Unofficial Python API for UONET+
