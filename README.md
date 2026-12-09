@@ -204,5 +204,5 @@ python -m pytest tests/test_live_integration.py -v
 ## Acknowledgements
 
 This project was inspired by:
-- **09kz-eduvulcan-api** — TypeScript REST API for eduVULCAN
+- **[09kz/eduvulcan-api](https://github.com/09kz/eduvulcan-api)** — TypeScript REST API for eduVULCAN
 - **[kapi2289/vulcan-api](https://github.com/kapi2289/vulcan-api)** — Unofficial Python API for UONET+
