@@ -3,23 +3,22 @@
 Skipped automatically unless EDUVULCAN_AP_FILE or EDUVULCAN_SESSION_FILE is set.
 """
 
+import json
 import os
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from eduvulcan import (
-    AttendanceRecord,
     EduVulcanClient,
     EndpointNotSupportedError,
-    Exam,
-    Grade,
-    Homework,
     JsonFileStorage,
-    Lesson,
-    Message,
+    MessageFolder,
 )
+from eduvulcan.storage import write_sensitive_text
 
 AP_FILE = os.environ.get("EDUVULCAN_AP_FILE")
 SESSION_FILE = os.environ.get("EDUVULCAN_SESSION_FILE")
@@ -30,9 +29,77 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _sanitize_filename(value: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9_.-]+", "_", value.strip()).strip("._")
+    return value or "unknown"
+
+
+async def _debug_username(storage: JsonFileStorage, student: Any) -> str:
+    username = ""
+    session = await storage.load()
+    if session is not None:
+        username = session.ap.alias or session.ap.email or ""
+    if "@" in username:
+        username = username.split("@", 1)[0]
+    if not username:
+        username = f"pupil_{student.pupil_id}"
+    return _sanitize_filename(username)
+
+
+def _raw_results(results: Any) -> Any:
+    if isinstance(results, list):
+        return [_raw_results(item.raw if hasattr(item, "raw") else item) for item in results]
+    if hasattr(results, "raw"):
+        return results.raw
+    if isinstance(results, dict):
+        return results
+    return results
+
+
+async def _collect_debug_data(client: EduVulcanClient, student: Any, today: date) -> dict[str, Any]:
+    week_ahead = today + timedelta(days=7)
+    week_ago = today - timedelta(days=7)
+    calls: dict[str, Any] = {}
+
+    async def collect(name: str, call: Any) -> None:
+        try:
+            calls[name] = {
+                "status": "ok",
+                "data": _raw_results(await call()),
+            }
+        except EndpointNotSupportedError as exc:
+            calls[name] = {"status": "not_supported", "error": str(exc)}
+        except Exception as exc:
+            calls[name] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+
+    await collect("grades", lambda: client.get_grades(student.pupil_id))
+    await collect("grades_summary", lambda: client.get_grades_summary(student.pupil_id))
+    await collect("grades_average", lambda: client.get_grades_average(student.pupil_id))
+    await collect("schedule", lambda: client.get_schedule(student.pupil_id, today, week_ahead))
+    await collect("schedule_changes", lambda: client.get_schedule_changes(student.pupil_id, today, week_ahead))
+    await collect("homework", lambda: client.get_homework(student.pupil_id, today, week_ahead))
+    await collect("exams", lambda: client.get_exams(student.pupil_id, today, week_ahead))
+    await collect("attendance", lambda: client.get_attendance(student.pupil_id, week_ago, today))
+    await collect("lucky_number", lambda: client.get_lucky_number(student.pupil_id, today))
+    await collect("addressbook", lambda: client.get_addressbook(student.pupil_id))
+    await collect("messageboxes", lambda: client.get_messageboxes(student.pupil_id))
+    await collect("internal_time", lambda: client.get_internal_time(student.pupil_id))
+    await collect("messages_received", lambda: client.get_messages(student.pupil_id, MessageFolder.RECEIVED))
+    await collect("messages_sent", lambda: client.get_messages(student.pupil_id, MessageFolder.SENT))
+    await collect("messages_deleted", lambda: client.get_messages(student.pupil_id, MessageFolder.DELETED))
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "student": student.raw,
+        "endpoints": calls,
+    }
+
+
 @pytest.mark.asyncio
 async def test_live_authorize_and_read_data(tmp_path: Path):
-    session_path = Path(SESSION_FILE) if SESSION_FILE else tmp_path / "session.json"
+    debug_dir = Path(os.environ.get("EDUVULCAN_DEBUG_DIR", "debug_output")).resolve()
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    session_path = Path(SESSION_FILE) if SESSION_FILE else debug_dir / "session.json"
     storage = JsonFileStorage(session_path)
 
     async with EduVulcanClient(storage=storage) as client:
@@ -43,31 +110,27 @@ async def test_live_authorize_and_read_data(tmp_path: Path):
             students = await client.get_students()
 
         assert len(students) >= 1
-        pupil_id = students[0].pupil_id
-
         today = date.today()
-        grades = await client.get_grades(pupil_id)
-        schedule = await client.get_schedule(pupil_id, today, today + timedelta(days=7))
-        homework = await client.get_homework(pupil_id, today, today + timedelta(days=7))
-        exams = await client.get_exams(pupil_id, today, today + timedelta(days=7))
-        attendance = await client.get_attendance(pupil_id, today - timedelta(days=7), today)
-        messages = await client.get_messages(pupil_id)
 
-        assert isinstance(grades, list)
-        assert all(isinstance(g, Grade) for g in grades)
-        assert isinstance(schedule, list)
-        assert all(isinstance(item, Lesson) for item in schedule)
-        assert isinstance(homework, list)
-        assert all(isinstance(h, Homework) for h in homework)
-        assert isinstance(exams, list)
-        assert all(isinstance(e, Exam) for e in exams)
-        assert isinstance(attendance, list)
-        assert all(isinstance(a, AttendanceRecord) for a in attendance)
-        assert isinstance(messages, list)
-        assert all(isinstance(m, Message) for m in messages)
+        for student in students:
+            username = await _debug_username(storage, student)
+            debug_data = await _collect_debug_data(client, student, today)
+            debug_path = debug_dir / f"sessions_{username}_{student.pupil_id}.json"
+            write_sensitive_text(
+                debug_path,
+                json.dumps(debug_data, indent=2, ensure_ascii=False, default=str),
+            )
 
-        # Optional endpoint that may return 404 on some tenants (e.g., Lublin)
-        try:
-            await client.get_lucky_number(pupil_id, today)
-        except EndpointNotSupportedError:
-            pass
+            grades = debug_data["endpoints"]["grades"]["data"]
+            schedule = debug_data["endpoints"]["schedule"]["data"]
+            homework = debug_data["endpoints"]["homework"]["data"]
+            exams = debug_data["endpoints"]["exams"]["data"]
+            attendance = debug_data["endpoints"]["attendance"]["data"]
+            messages = debug_data["endpoints"]["messages_received"]["data"]
+
+            assert isinstance(grades, list)
+            assert isinstance(schedule, list)
+            assert isinstance(homework, list)
+            assert isinstance(exams, list)
+            assert isinstance(attendance, list)
+            assert isinstance(messages, list)

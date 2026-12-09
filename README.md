@@ -2,7 +2,7 @@
 
 Async Python client for the **eduVULCAN** mobile Hebe API, designed to power native Home Assistant integrations and standalone async scripts.
 
-> **Disclaimer:** Unofficial client, not affiliated with or endorsed by VULCAN sp. z o.o. Use only to read your own student/parent data in accordance with eduVULCAN terms. Never commit `ap.txt` or `session.json` (they contain your private RSA key and session tokens).
+> **Disclaimer:** Unofficial client, not affiliated with or endorsed by VULCAN sp. z o.o. Use only to read your own student/parent data in accordance with eduVULCAN terms. Never commit credential or debug files. Store sensitive files under `debug_output/`; they contain private keys and session tokens.
 
 ## Installation
 
@@ -32,17 +32,17 @@ Once registered (`bootstrap()`), the device keypair works long-term and `EduVulc
 
 ### Option A: Manual Browser Copy (No Extra Dependencies)
 1. Log in to `https://eduvulcan.pl` in your browser (including any 2FA/passkey).
-2. In the same logged-in browser, open `https://eduvulcan.pl/api/ap` (the page looks blank because the payload is in a hidden `<input>`). Press `Ctrl+U` (**View Page Source**), copy everything (`Ctrl+A`, `Ctrl+C`), and save it to `ap.txt`.
-4. Register immediately (the `/api/ap` token expires after a few minutes):
+2. In the same logged-in browser, open `https://eduvulcan.pl/api/ap` (the page looks blank because the payload is in a hidden `<input>`). Press `Ctrl+U` (**View Page Source**), copy everything (`Ctrl+A`, `Ctrl+C`), and save it to `debug_output/ap.txt`.
+3. Register immediately (the `/api/ap` token expires after a few minutes):
    ```bash
-   python -m eduvulcan.cli bootstrap ap.txt
+   python -m eduvulcan.cli bootstrap debug_output/ap.txt
    ```
 
 ### Option B: Semi-Automated Browser Capture (Playwright)
 Opens a visible Chromium window so you can log in normally (including 2FA/passkeys), then automatically captures `/api/ap` and registers the device:
 
 ```bash
-python -m eduvulcan.cli browser-bootstrap --save-ap ap.txt
+python -m eduvulcan.cli browser-bootstrap --save-ap debug_output/ap.txt
 ```
 
 Or in Python:
@@ -90,7 +90,7 @@ from datetime import date, timedelta
 from eduvulcan import EduVulcanClient, JsonFileStorage
 
 async def main() -> None:
-    storage = JsonFileStorage("session.json")
+    storage = JsonFileStorage("debug_output/session.json")
     async with EduVulcanClient(storage=storage) as client:
         # First run only:
         # await client.bootstrap(ap_html_or_json)
@@ -116,7 +116,7 @@ import asyncio
 from eduvulcan import EduVulcanClient, EduVulcanPoller, EventType, JsonFileStorage, PollIntervals
 
 async def main() -> None:
-    storage = JsonFileStorage("session.json")
+    storage = JsonFileStorage("debug_output/session.json")
     async with EduVulcanClient(storage=storage) as client:
         poller = EduVulcanPoller(
             client,
@@ -158,10 +158,10 @@ client = EduVulcanClient(
 
 ```bash
 # Register device from saved /api/ap file
-python -m eduvulcan.cli bootstrap ap.txt
+python -m eduvulcan.cli bootstrap debug_output/ap.txt
 
 # Register device via visible Chromium login
-python -m eduvulcan.cli browser-bootstrap --save-ap ap.txt
+python -m eduvulcan.cli browser-bootstrap --save-ap debug_output/ap.txt
 
 # List registered students
 python -m eduvulcan.cli students
@@ -184,7 +184,7 @@ Run test commands from the repository root (the directory containing `pyproject.
 python -m pytest --ignore=tests/test_live_integration.py -v
 
 # Live integration test against a real account
-EDUVULCAN_AP_FILE="$PWD/ap.txt" EDUVULCAN_SESSION_FILE="$PWD/session.json" python -m pytest tests/test_live_integration.py -v
+EDUVULCAN_AP_FILE="$PWD/debug_output/ap.txt" EDUVULCAN_SESSION_FILE="$PWD/debug_output/session.json" python -m pytest tests/test_live_integration.py -v
 ```
 
 ### Windows PowerShell (`pwsh`)
@@ -194,10 +194,20 @@ EDUVULCAN_AP_FILE="$PWD/ap.txt" EDUVULCAN_SESSION_FILE="$PWD/session.json" pytho
 python -m pytest --ignore=tests/test_live_integration.py -v
 
 # Live integration test against a real account
-$env:EDUVULCAN_AP_FILE = "ap.txt"
-$env:EDUVULCAN_SESSION_FILE = "session.json"
+$env:EDUVULCAN_AP_FILE = ".\debug_output\ap.txt"
+$env:EDUVULCAN_SESSION_FILE = ".\debug_output\session.json"
 python -m pytest tests/test_live_integration.py -v
 ```
+
+Live integration tests write one credential-protected JSON file per student:
+
+- Default directory: `debug_output/`
+- Session file: `debug_output/session.json`
+- Default filename pattern: `sessions_<account-username>_<pupil-id>.json`
+- Optional override: set `EDUVULCAN_DEBUG_DIR` to an absolute or relative directory before running the live test.
+
+These files contain personal school data and are intentionally excluded from Git. Keep
+them outside shared folders and delete them when debugging is complete.
 
 ---
 

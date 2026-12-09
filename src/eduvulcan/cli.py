@@ -130,8 +130,8 @@ def main() -> None:
     parser.add_argument(
         "--session",
         type=Path,
-        default=Path("session.json"),
-        help="Path to session JSON file (default: session.json)",
+        default=Path("debug_output/session.json"),
+        help="Path to session JSON file (default: debug_output/session.json)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

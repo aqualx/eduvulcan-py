@@ -11,4 +11,5 @@ build/
 ap.txt
 session.json
 *.session.json
+debug_output/
 .env
