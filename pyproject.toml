@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eduvulcan-api"
-version = "0.1.0"
+version = "0.1.1"
 description = "Async Python API client for eduVULCAN / UONET+ mobile API, designed for Home Assistant integrations."
 readme = "README.md"
 requires-python = ">=3.11"

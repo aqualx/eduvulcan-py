@@ -439,6 +439,7 @@ class ScheduleChange:
     change_type: int | None
     reason: str
     note: str
+    class_absence: bool = False
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -458,18 +459,19 @@ class ScheduleChange:
             if isinstance(change_obj, dict) and change_obj.get("Type") is not None
             else None
         )
-        lesson_date_obj = raw.get("LessonDate")
+        lesson_date_obj = raw.get("DateAt") or raw.get("LessonDate")
         lesson_date = (
             lesson_date_obj.get("Date")
             if isinstance(lesson_date_obj, dict)
             else (lesson_date_obj or "")
         )
-        change_date_obj = raw.get("ChangeDate")
+        change_date_obj = raw.get("ChangeDateAt") or raw.get("ChangeDate")
         change_date = (
             change_date_obj.get("Date")
             if isinstance(change_date_obj, dict)
             else (change_date_obj or "")
         )
+        note = raw.get("Note") or raw.get("PupilNote") or raw.get("Description") or ""
         sched_id = raw.get("ScheduleId")
         return cls(
             id=int(raw["Id"]),
@@ -486,7 +488,8 @@ class ScheduleChange:
             class_name=str(clazz.get("DisplayName") or ""),
             change_type=change_type,
             reason=str(raw.get("Reason") or ""),
-            note=str(raw.get("Note") or ""),
+            note=str(note),
+            class_absence=bool(raw.get("ClassAbsence", False)),
             raw=raw,
         )
 
@@ -511,6 +514,7 @@ class Lesson:
     change_type: int | None = None
     is_canceled: bool = False
     is_added: bool = False
+    is_class_absence: bool = False
     change_reason: str = ""
     change_note: str = ""
     original_subject_name: str = ""
@@ -539,9 +543,14 @@ class Lesson:
             else None
         )
         visible = bool(raw.get("Visible", True))
+        is_class_absence = change_type == 4
         is_canceled = (not visible) or (change_type == 1)
-        is_added = change_type == 4
-        is_substitution = (bool(raw.get("Substitution") is not None) or (change_type in (2, 3))) and not is_added
+        is_added = False
+        is_substitution = (
+            (bool(raw.get("Substitution") is not None) or (change_type in (2, 3)))
+            and not is_canceled
+            and not is_class_absence
+        )
         return cls(
             id=int(raw["Id"]),
             date_at=str(date_at),
@@ -559,6 +568,7 @@ class Lesson:
             change_type=change_type,
             is_canceled=is_canceled,
             is_added=is_added,
+            is_class_absence=is_class_absence,
             event=str(raw.get("Event") or ""),
             secondary_teacher_name=str(teacher2.get("DisplayName") or ""),
             group_name=str(dist.get("Name") or dist.get("Shortcut") or ""),
@@ -598,28 +608,66 @@ def merge_schedule_changes(
             continue
         matched_ids.add(ch.id)
         ctype = ch.change_type if ch.change_type is not None else lesson.change_type
+        is_class_absence = lesson.is_class_absence or ch.class_absence or (ctype == 4)
         is_canceled = lesson.is_canceled or (ctype == 1)
-        is_added = lesson.is_added or (ctype == 4)
-        is_sub = (lesson.is_substitution or (ctype in (2, 3))) and not is_added and not is_canceled
+        is_added = False
         eff_date = ch.change_date or ch.lesson_date or lesson.date_at
-        new_subject = ch.subject_name or lesson.subject_name
-        new_room = ch.room_code or lesson.room_code
-        new_teacher = ch.teacher_name or lesson.teacher_name
-        orig_subject = (
-            lesson.subject_name
-            if lesson.subject_name and new_subject != lesson.subject_name
-            else ""
-        )
-        orig_room = (
-            lesson.room_code
-            if lesson.room_code and new_room != lesson.room_code
-            else ""
-        )
-        orig_teacher = (
-            lesson.teacher_name
-            if lesson.teacher_name and new_teacher != lesson.teacher_name
-            else ""
-        )
+        if is_class_absence and not is_canceled:
+            replacement_name = (
+                ch.subject_name
+                or str(ch.raw.get("Event") or "")
+                or ch.reason
+                or ch.note
+            )
+            if replacement_name:
+                new_subject = replacement_name
+                new_room = ch.room_code
+                new_teacher = ch.teacher_name
+                orig_subject = (
+                    lesson.subject_name
+                    if lesson.subject_name and lesson.subject_name != new_subject
+                    else ""
+                )
+                orig_room = (
+                    lesson.room_code
+                    if lesson.room_code and lesson.room_code != new_room
+                    else ""
+                )
+                orig_teacher = (
+                    lesson.teacher_name
+                    if lesson.teacher_name and lesson.teacher_name != new_teacher
+                    else ""
+                )
+                is_sub = True
+            else:
+                is_canceled = True
+                is_sub = False
+                new_subject = lesson.subject_name
+                new_room = lesson.room_code
+                new_teacher = lesson.teacher_name
+                orig_subject = ""
+                orig_room = ""
+                orig_teacher = ""
+        else:
+            is_sub = (lesson.is_substitution or (ctype in (2, 3))) and not is_canceled
+            new_subject = ch.subject_name or lesson.subject_name
+            new_room = ch.room_code or lesson.room_code
+            new_teacher = ch.teacher_name or lesson.teacher_name
+            orig_subject = (
+                lesson.subject_name
+                if lesson.subject_name and new_subject != lesson.subject_name
+                else ""
+            )
+            orig_room = (
+                lesson.room_code
+                if lesson.room_code and new_room != lesson.room_code
+                else ""
+            )
+            orig_teacher = (
+                lesson.teacher_name
+                if lesson.teacher_name and new_teacher != lesson.teacher_name
+                else ""
+            )
         merged.append(
             Lesson(
                 id=lesson.id,
@@ -638,6 +686,7 @@ def merge_schedule_changes(
                 change_type=ctype,
                 is_canceled=is_canceled,
                 is_added=is_added,
+                is_class_absence=is_class_absence,
                 change_reason=ch.reason,
                 change_note=ch.note,
                 original_subject_name=orig_subject,
@@ -653,6 +702,42 @@ def merge_schedule_changes(
     for ch in parsed:
         eff_date = ch.change_date or ch.lesson_date
         if ch.id in matched_ids or not eff_date or ch.is_canceled:
+            continue
+        is_ca = ch.class_absence or (ch.change_type == 4)
+        if is_ca:
+            replacement_name = (
+                ch.subject_name
+                or str(ch.raw.get("Event") or "")
+                or ch.reason
+                or ch.note
+            )
+            if not ch.start_time or not replacement_name:
+                continue
+            merged.append(
+                Lesson(
+                    id=ch.schedule_id or ch.id,
+                    date_at=eff_date,
+                    start_time=ch.start_time,
+                    end_time=ch.end_time,
+                    time_slot_display=ch.time_slot_display,
+                    position=ch.position,
+                    subject_name=replacement_name,
+                    room_code=ch.room_code,
+                    teacher_name=ch.teacher_name,
+                    class_name=ch.class_name,
+                    is_substitution=True,
+                    change=ch.raw.get("Change"),
+                    visible=True,
+                    change_type=ch.change_type,
+                    is_canceled=False,
+                    is_added=False,
+                    is_class_absence=True,
+                    change_reason=ch.reason,
+                    change_note=ch.note,
+                    event=str(ch.raw.get("Event") or ""),
+                    raw=ch.raw,
+                )
+            )
             continue
         merged.append(
             Lesson(
@@ -679,7 +764,104 @@ def merge_schedule_changes(
             )
         )
 
-    return merged
+    return _collapse_class_absences(merged)
+
+
+def _collapse_class_absences(lessons: list[Lesson]) -> list[Lesson]:
+    """Collapse consecutive class-absence replacement slots on the same day into one spanning lesson."""
+    ordered = sorted(
+        lessons,
+        key=lambda l: (l.date_at[:10], l.position, l.start_time, l.id),
+    )
+    collapsed: list[Lesson] = []
+    idx = 0
+    while idx < len(ordered):
+        first = ordered[idx]
+        if not (first.is_class_absence and not first.is_canceled):
+            collapsed.append(first)
+            idx += 1
+            continue
+
+        group = [first]
+        last_pos = first.position
+        key = (
+            first.date_at[:10],
+            first.subject_name.strip().lower(),
+            first.room_code,
+            first.teacher_name,
+        )
+        j = idx + 1
+        while j < len(ordered):
+            curr = ordered[j]
+            if not (curr.is_class_absence and not curr.is_canceled):
+                break
+            curr_key = (
+                curr.date_at[:10],
+                curr.subject_name.strip().lower(),
+                curr.room_code,
+                curr.teacher_name,
+            )
+            if curr_key != key:
+                break
+            if last_pos > 0 and curr.position > 0:
+                consecutive = curr.position == last_pos + 1
+            else:
+                consecutive = curr.start_time >= group[-1].end_time
+            if not consecutive:
+                break
+            group.append(curr)
+            last_pos = curr.position
+            j += 1
+
+        if len(group) == 1:
+            collapsed.append(first)
+        else:
+            last = group[-1]
+            orig_subjects = ", ".join(
+                dict.fromkeys(
+                    item.original_subject_name
+                    for item in group
+                    if item.original_subject_name
+                )
+            )
+            slot_display = (
+                f"{first.start_time}-{last.end_time}"
+                if first.start_time and last.end_time
+                else first.time_slot_display
+            )
+            collapsed.append(
+                Lesson(
+                    id=first.id,
+                    date_at=first.date_at,
+                    start_time=first.start_time,
+                    end_time=last.end_time,
+                    time_slot_display=slot_display,
+                    position=first.position,
+                    subject_name=first.subject_name,
+                    room_code=first.room_code,
+                    teacher_name=first.teacher_name,
+                    class_name=first.class_name,
+                    is_substitution=True,
+                    change=first.change,
+                    visible=True,
+                    change_type=first.change_type,
+                    is_canceled=False,
+                    is_added=False,
+                    is_class_absence=True,
+                    change_reason=first.change_reason,
+                    change_note=first.change_note,
+                    original_subject_name=orig_subjects,
+                    original_teacher_name="",
+                    original_room_code="",
+                    event=first.event,
+                    secondary_teacher_name=first.secondary_teacher_name,
+                    group_name=first.group_name,
+                    raw=first.raw,
+                )
+            )
+        idx = j
+
+    return collapsed
 
 
 @dataclass(slots=True)

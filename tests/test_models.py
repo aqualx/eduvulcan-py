@@ -342,7 +342,7 @@ def test_merge_schedule_changes_additional_lesson_with_changedate():
             "Subject": {"Name": "Kółko matematyczne"},
             "Room": {"Code": "15"},
             "TeacherPrimary": {"DisplayName": "Teacher One"},
-            "Change": {"Id": 4, "Type": 4},
+            "Change": {"Id": 4, "Type": 2},
             "Reason": "Dodatkowe zajęcia",
         }
     ]
@@ -372,3 +372,213 @@ def test_grade_normalization():
         assert g.normalized_value == exp_val
         assert g.plus_count == exp_plus
         assert g.minus_count == exp_minus
+
+
+def test_class_absence_event_replaces_and_collapses_consecutive_lessons():
+    raw_schedule = [
+        Lesson.from_hebe(
+            {
+                "Id": 1001,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "08:00", "End": "08:45", "Display": "08:00-08:45", "Position": 1},
+                "Subject": {"Name": "Wychowanie fizyczne"},
+                "TeacherPrimary": {"DisplayName": "Teacher One"},
+                "Clazz": {"DisplayName": "4a"},
+            }
+        ),
+        Lesson.from_hebe(
+            {
+                "Id": 1006,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "12:55", "End": "13:40", "Display": "12:55-13:40", "Position": 6},
+                "Subject": {"Name": "Język angielski"},
+                "Room": {"Code": "101"},
+                "TeacherPrimary": {"DisplayName": "Teacher Two"},
+                "Change": {"Id": 2001, "Type": 1},
+                "Clazz": {"DisplayName": "4a"},
+            }
+        ),
+        Lesson.from_hebe(
+            {
+                "Id": 1002,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "08:55", "End": "09:40", "Display": "08:55-09:40", "Position": 2},
+                "Subject": {"Name": "Zajęcia z wychowawcą"},
+                "Room": {"Code": "102"},
+                "TeacherPrimary": {"DisplayName": "Teacher Three"},
+                "Change": {"Id": 2002, "Type": 4},
+                "Clazz": {"DisplayName": "4a"},
+            }
+        ),
+        Lesson.from_hebe(
+            {
+                "Id": 1003,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "09:50", "End": "10:35", "Display": "09:50-10:35", "Position": 3},
+                "Subject": {"Name": "Plastyka"},
+                "Room": {"Code": "103"},
+                "TeacherPrimary": {"DisplayName": "Teacher Four"},
+                "Change": {"Id": 2003, "Type": 4},
+                "Clazz": {"DisplayName": "4a"},
+            }
+        ),
+    ]
+    raw_changes = [
+        {"Id": 2101, "ScheduleId": 1006, "DateAt": "2026-12-10", "Change": {"Id": 2101, "Type": 1}},
+        {
+            "Id": 2102,
+            "ScheduleId": 1002,
+            "DateAt": "2026-12-10",
+            "Change": {"Id": 2102, "Type": 4},
+            "Reason": "Wycieczka szkolna",
+            "ClassAbsence": True,
+        },
+        {
+            "Id": 2103,
+            "ScheduleId": 1003,
+            "DateAt": "2026-12-10",
+            "Change": {"Id": 2103, "Type": 4},
+            "Reason": "Wycieczka szkolna",
+            "ClassAbsence": True,
+        },
+    ]
+
+    merged = merge_schedule_changes(raw_schedule, raw_changes)
+    assert len(merged) == 3
+
+    first, trip, canceled = merged
+    assert first.subject_name == "Wychowanie fizyczne"
+    assert not first.is_canceled and not first.is_added and not first.is_class_absence
+
+    assert trip.subject_name == "Wycieczka szkolna"
+    assert trip.start_time == "08:55"
+    assert trip.end_time == "10:35"
+    assert trip.time_slot_display == "08:55-10:35"
+    assert trip.is_class_absence is True
+    assert trip.is_substitution is True
+    assert trip.is_added is False
+    assert trip.is_canceled is False
+    assert trip.original_subject_name == "Zajęcia z wychowawcą, Plastyka"
+
+    assert canceled.subject_name == "Język angielski"
+    assert canceled.is_canceled is True
+
+
+def test_single_slot_class_absence_preserves_original_details():
+    lesson = Lesson.from_hebe(
+        {
+            "Id": 101,
+            "DateAt": "2026-12-10",
+            "TimeSlot": {"Start": "08:55", "End": "09:40", "Position": 2},
+            "Subject": {"Name": "Matematyka"},
+            "Room": {"Code": "102"},
+            "TeacherPrimary": {"DisplayName": "Teacher One"},
+            "Change": {"Id": 201, "Type": 4},
+        }
+    )
+    changes = [
+        {
+            "Id": 201,
+            "ScheduleId": 101,
+            "DateAt": "2026-12-10",
+            "Change": {"Id": 201, "Type": 4},
+            "Reason": "Apel szkolny",
+            "ClassAbsence": True,
+        }
+    ]
+    merged = merge_schedule_changes([lesson], changes)
+    assert len(merged) == 1
+    assert merged[0].subject_name == "Apel szkolny"
+    assert merged[0].is_class_absence is True
+    assert merged[0].is_substitution is True
+    assert merged[0].original_subject_name == "Matematyka"
+    assert merged[0].original_room_code == "102"
+    assert merged[0].original_teacher_name == "Teacher One"
+
+
+def test_class_absence_without_title_falls_back_to_canceled():
+    lesson = Lesson.from_hebe(
+        {
+            "Id": 101,
+            "DateAt": "2026-12-10",
+            "TimeSlot": {"Start": "08:55", "End": "09:40", "Position": 2},
+            "Subject": {"Name": "Matematyka"},
+            "Change": {"Id": 201, "Type": 4},
+        }
+    )
+    changes = [
+        {
+            "Id": 201,
+            "ScheduleId": 101,
+            "DateAt": "2026-12-10",
+            "Change": {"Id": 201, "Type": 4},
+            "Reason": None,
+            "ClassAbsence": True,
+        }
+    ]
+    merged = merge_schedule_changes([lesson], changes)
+    assert len(merged) == 1
+    assert merged[0].subject_name == "Matematyka"
+    assert merged[0].is_canceled is True
+    assert merged[0].is_substitution is False
+
+
+def test_non_consecutive_class_absences_do_not_merge():
+    lessons = [
+        Lesson.from_hebe(
+            {
+                "Id": 101,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "08:55", "End": "09:40", "Position": 2},
+                "Subject": {"Name": "Plastyka"},
+                "Change": {"Id": 201, "Type": 4},
+            }
+        ),
+        Lesson.from_hebe(
+            {
+                "Id": 102,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "09:50", "End": "10:35", "Position": 3},
+                "Subject": {"Name": "Historia"},
+            }
+        ),
+        Lesson.from_hebe(
+            {
+                "Id": 103,
+                "DateAt": "2026-12-10",
+                "TimeSlot": {"Start": "10:45", "End": "11:30", "Position": 4},
+                "Subject": {"Name": "Przyroda"},
+                "Change": {"Id": 202, "Type": 4},
+            }
+        ),
+    ]
+    changes = [
+        {"Id": 201, "ScheduleId": 101, "DateAt": "2026-12-10", "Change": {"Id": 201, "Type": 4}, "Reason": "Wycieczka", "ClassAbsence": True},
+        {"Id": 202, "ScheduleId": 103, "DateAt": "2026-12-10", "Change": {"Id": 202, "Type": 4}, "Reason": "Wycieczka", "ClassAbsence": True},
+    ]
+    merged = merge_schedule_changes(lessons, changes)
+    assert len(merged) == 3
+    assert merged[0].subject_name == "Wycieczka"
+    assert merged[1].subject_name == "Historia"
+    assert merged[2].subject_name == "Wycieczka"
+
+
+def test_schedule_change_from_hebe_parses_new_fields():
+    ch = ScheduleChange.from_hebe(
+        {
+            "Id": 2102,
+            "ScheduleId": 1002,
+            "DateAt": "2026-12-10",
+            "ChangeDateAt": None,
+            "PupilNote": "Zabrac legitymacje",
+            "Reason": "Wycieczka szkolna",
+            "Change": {"Id": 2102, "Type": 4},
+            "ClassAbsence": True,
+        }
+    )
+    assert ch.lesson_date == "2026-12-10"
+    assert ch.change_date == ""
+    assert ch.note == "Zabrac legitymacje"
+    assert ch.reason == "Wycieczka szkolna"
+    assert ch.class_absence is True
+    assert ch.change_type == 4
