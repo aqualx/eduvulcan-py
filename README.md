@@ -216,3 +216,9 @@ them outside shared folders and delete them when debugging is complete.
 This project was inspired by:
 - **[09kz/eduvulcan-api](https://github.com/09kz/eduvulcan-api)** — TypeScript REST API for eduVULCAN
 - **[kapi2289/vulcan-api](https://github.com/kapi2289/vulcan-api)** — Unofficial Python API for UONET+
+
+---
+
+## Other Projects
+
+- **[Brainstorm.place](https://brainstorm.place)** — A cognitive assessment and brain-training platform where users practice timed IQ, aptitude, and employer-style tests (such as PwC, Deloitte, and Goldman Sachs tracks), play logic and memory puzzles, and track their performance analytics.
