@@ -77,6 +77,10 @@ async def _collect_debug_data(client: EduVulcanClient, student: Any, today: date
     await collect("grades_average", lambda: client.get_grades_average(student.pupil_id))
     await collect("schedule", lambda: client.get_schedule(student.pupil_id, today, week_ahead))
     await collect("schedule_changes", lambda: client.get_schedule_changes(student.pupil_id, today, week_ahead))
+    await collect("schedule_extra", lambda: client.get_schedule_extra(student.pupil_id, today, week_ahead))
+    await collect("vacations", lambda: client.get_vacations(student.pupil_id, today, week_ahead))
+    await collect("trips", lambda: client.get_trips(student.pupil_id, today, week_ahead))
+    await collect("user_events", lambda: client.get_user_events(student.pupil_id))
     await collect("homework", lambda: client.get_homework(student.pupil_id, today, week_ahead))
     await collect("exams", lambda: client.get_exams(student.pupil_id, today, week_ahead))
     await collect("attendance", lambda: client.get_attendance(student.pupil_id, week_ago, today))
@@ -123,6 +127,7 @@ async def test_live_authorize_and_read_data(tmp_path: Path):
 
             grades = debug_data["endpoints"]["grades"]["data"]
             schedule = debug_data["endpoints"]["schedule"]["data"]
+            schedule_changes = debug_data["endpoints"]["schedule_changes"]["data"]
             homework = debug_data["endpoints"]["homework"]["data"]
             exams = debug_data["endpoints"]["exams"]["data"]
             attendance = debug_data["endpoints"]["attendance"]["data"]
@@ -130,7 +135,16 @@ async def test_live_authorize_and_read_data(tmp_path: Path):
 
             assert isinstance(grades, list)
             assert isinstance(schedule, list)
+            assert isinstance(schedule_changes, list)
             assert isinstance(homework, list)
             assert isinstance(exams, list)
             assert isinstance(attendance, list)
             assert isinstance(messages, list)
+
+            for optional_ep in ("schedule_extra", "vacations", "trips", "user_events"):
+                ep_result = debug_data["endpoints"][optional_ep]
+                assert ep_result["status"] in ("ok", "not_supported"), (
+                    f"{optional_ep} failed: {ep_result}"
+                )
+                if ep_result["status"] == "ok":
+                    assert isinstance(ep_result["data"], list)

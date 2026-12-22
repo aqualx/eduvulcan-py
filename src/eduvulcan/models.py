@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from enum import IntEnum
 from typing import Any
 
@@ -523,6 +524,9 @@ class Lesson:
     event: str = ""
     secondary_teacher_name: str = ""
     group_name: str = ""
+    is_extra: bool = False
+    is_all_day: bool = False
+    event_kind: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -551,14 +555,19 @@ class Lesson:
             and not is_canceled
             and not is_class_absence
         )
+        start_time = _normalize_hm(slot.get("Start"))
+        end_time = _normalize_hm(slot.get("End"))
+        event_text = str(raw.get("Event") or "")
+        subject_name = str(subj.get("Name") or "") or event_text
+        is_all_day = not start_time and not end_time
         return cls(
             id=int(raw["Id"]),
             date_at=str(date_at),
-            start_time=str(slot.get("Start") or ""),
-            end_time=str(slot.get("End") or ""),
+            start_time=start_time,
+            end_time=end_time,
             time_slot_display=str(slot.get("Display") or ""),
             position=int(slot.get("Position") or 0),
-            subject_name=str(subj.get("Name") or ""),
+            subject_name=subject_name,
             room_code=str(room.get("Code") or ""),
             teacher_name=str(teacher.get("DisplayName") or ""),
             class_name=str(clazz.get("DisplayName") or ""),
@@ -569,9 +578,12 @@ class Lesson:
             is_canceled=is_canceled,
             is_added=is_added,
             is_class_absence=is_class_absence,
-            event=str(raw.get("Event") or ""),
+            event=event_text,
             secondary_teacher_name=str(teacher2.get("DisplayName") or ""),
             group_name=str(dist.get("Name") or dist.get("Shortcut") or ""),
+            is_extra=False,
+            is_all_day=is_all_day,
+            event_kind="",
             raw=raw,
         )
 
@@ -695,6 +707,9 @@ def merge_schedule_changes(
                 event=str(ch.raw.get("Event") or lesson.event),
                 secondary_teacher_name=lesson.secondary_teacher_name,
                 group_name=lesson.group_name,
+                is_extra=lesson.is_extra,
+                is_all_day=not (ch.start_time or lesson.start_time) and not (ch.end_time or lesson.end_time),
+                event_kind=lesson.event_kind,
                 raw=lesson.raw,
             )
         )
@@ -711,7 +726,7 @@ def merge_schedule_changes(
                 or ch.reason
                 or ch.note
             )
-            if not ch.start_time or not replacement_name:
+            if not replacement_name:
                 continue
             merged.append(
                 Lesson(
@@ -735,6 +750,7 @@ def merge_schedule_changes(
                     change_reason=ch.reason,
                     change_note=ch.note,
                     event=str(ch.raw.get("Event") or ""),
+                    is_all_day=not ch.start_time and not ch.end_time,
                     raw=ch.raw,
                 )
             )
@@ -760,6 +776,7 @@ def merge_schedule_changes(
                 change_reason=ch.reason,
                 change_note=ch.note,
                 event=str(ch.raw.get("Event") or ""),
+                is_all_day=not ch.start_time and not ch.end_time,
                 raw=ch.raw,
             )
         )
@@ -856,12 +873,531 @@ def _collapse_class_absences(lessons: list[Lesson]) -> list[Lesson]:
                     event=first.event,
                     secondary_teacher_name=first.secondary_teacher_name,
                     group_name=first.group_name,
+                    is_extra=first.is_extra,
+                    is_all_day=first.is_all_day,
+                    event_kind=first.event_kind,
                     raw=first.raw,
                 )
             )
         idx = j
 
     return collapsed
+
+
+def _extract_date_str(val: Any) -> str:
+    if isinstance(val, dict):
+        val = val.get("Date") or val.get("DateAt") or ""
+    if isinstance(val, datetime):
+        return val.date().isoformat()
+    if isinstance(val, date):
+        return val.isoformat()
+    s = str(val or "").strip()
+    return s[:10] if len(s) >= 10 else s
+
+
+def _normalize_hm(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 5 and s[2] == ":":
+        return s[:5]
+    return s
+
+
+def _to_date_obj(val: date | datetime | str | None) -> date | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    s = _extract_date_str(val)
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def _expand_date_range(
+    start_str: str,
+    end_str: str = "",
+    *,
+    date_from: date | datetime | None = None,
+    date_to: date | datetime | None = None,
+) -> list[str]:
+    start_d = _to_date_obj(start_str)
+    if start_d is None:
+        return []
+    end_d = _to_date_obj(end_str) or start_d
+    if end_d < start_d:
+        end_d = start_d
+
+    win_from = _to_date_obj(date_from)
+    win_to = _to_date_obj(date_to)
+    if win_from is not None and start_d < win_from:
+        start_d = win_from
+    if win_to is not None and end_d > win_to:
+        end_d = win_to
+    if start_d > end_d:
+        return []
+
+    days: list[str] = []
+    cur = start_d
+    while cur <= end_d:
+        days.append(cur.isoformat())
+        cur += timedelta(days=1)
+    return days
+
+
+@dataclass(slots=True)
+class ScheduleExtra:
+    """Additional / extracurricular class from schedule/extra/withchanges/byPupil."""
+
+    id: int
+    schedule_extra_id: int
+    date_at: str
+    start_time: str
+    end_time: str
+    time_slot_display: str
+    position: int
+    subject_name: str
+    extra_description: str
+    schedule_description: str
+    schedule_pupil_description: str
+    room_code: str
+    teacher_name: str
+    is_canceled: bool = False
+    is_substitution: bool = False
+    is_class_absence: bool = False
+    change_type: int | None = None
+    change_reason: str = ""
+    change_note: str = ""
+    original_teacher_name: str = ""
+    original_room_code: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_hebe(cls, raw: dict[str, Any]) -> ScheduleExtra:
+        slot = raw.get("TimeSlot") or {}
+        room = raw.get("Room") or {}
+        teacher = raw.get("Teacher") or raw.get("TeacherPrimary") or {}
+        subj = raw.get("Subject") or {}
+        sub = raw.get("Substitution") if isinstance(raw.get("Substitution"), dict) else None
+
+        base_date = _extract_date_str(raw.get("DateAt") or raw.get("Date"))
+        base_start = _normalize_hm(slot.get("Start"))
+        base_end = _normalize_hm(slot.get("End"))
+        base_display = str(slot.get("Display") or "")
+        base_pos = int(slot.get("Position") or 0)
+        base_room = str(room.get("Code") or "")
+        base_teacher = str(teacher.get("DisplayName") or "")
+
+        extra_desc = str(raw.get("ExtraDescription") or "")
+        sched_desc = str(raw.get("ScheduleDescription") or "")
+        pupil_desc = str(raw.get("SchedulePupilDescription") or "")
+        subject_name = (
+            pupil_desc
+            or sched_desc
+            or extra_desc
+            or str(subj.get("Name") or "")
+        )
+
+        change_obj = (sub.get("Change") if sub else None) or raw.get("Change")
+        change_type = (
+            int(change_obj["Type"])
+            if isinstance(change_obj, dict) and change_obj.get("Type") is not None
+            else None
+        )
+        visible = bool(raw.get("Visible", True))
+        is_class_absence = (change_type == 4) or bool(sub and sub.get("ClassAbsence", False))
+        is_canceled = (not visible) or (change_type == 1)
+
+        eff_date = base_date
+        eff_start = base_start
+        eff_end = base_end
+        eff_room = base_room
+        eff_teacher = base_teacher
+        orig_teacher = ""
+        orig_room = ""
+        reason = ""
+        note = ""
+        is_sub = False
+
+        if sub:
+            sub_date = _extract_date_str(sub.get("DateAt") or sub.get("LessonDateAt"))
+            if sub_date:
+                eff_date = sub_date
+            sub_slot = sub.get("TimeSlot") or {}
+            sub_start = _normalize_hm(sub.get("TimeStart") or sub_slot.get("Start"))
+            sub_end = _normalize_hm(sub.get("TimeEnd") or sub_slot.get("End"))
+            if sub_start:
+                eff_start = sub_start
+            if sub_end:
+                eff_end = sub_end
+            sub_room_obj = sub.get("Room") or {}
+            sub_room = str(sub_room_obj.get("Code") or "")
+            if sub_room and sub_room != base_room:
+                orig_room = base_room
+                eff_room = sub_room
+            elif sub.get("NoRoom"):
+                orig_room = base_room
+                eff_room = ""
+            sub_teacher_obj = sub.get("Teacher") or sub.get("TeacherPrimary") or {}
+            sub_teacher = str(sub_teacher_obj.get("DisplayName") or "")
+            if sub_teacher and sub_teacher != base_teacher:
+                orig_teacher = base_teacher
+                eff_teacher = sub_teacher
+            reason = str(sub.get("Reason") or sub.get("TeacherAbsenceEffectName") or "")
+            note = str(sub.get("PupilNote") or sub.get("Note") or sub.get("Description") or "")
+            if change_type is None and (
+                is_class_absence or orig_teacher or orig_room or sub_start or sub_date
+            ):
+                is_sub = True
+            elif change_type in (2, 3):
+                is_sub = True
+            if is_canceled:
+                is_sub = False
+
+        eff_display = f"{eff_start}-{eff_end}" if eff_start and eff_end else base_display
+        return cls(
+            id=int(raw["Id"]),
+            schedule_extra_id=int(raw.get("ScheduleExtraId") or raw["Id"]),
+            date_at=eff_date,
+            start_time=eff_start,
+            end_time=eff_end,
+            time_slot_display=eff_display,
+            position=base_pos,
+            subject_name=subject_name,
+            extra_description=extra_desc,
+            schedule_description=sched_desc,
+            schedule_pupil_description=pupil_desc,
+            room_code=eff_room,
+            teacher_name=eff_teacher,
+            is_canceled=is_canceled,
+            is_substitution=is_sub,
+            is_class_absence=is_class_absence,
+            change_type=change_type,
+            change_reason=reason,
+            change_note=note,
+            original_teacher_name=orig_teacher,
+            original_room_code=orig_room,
+            raw=raw,
+        )
+
+    def to_lesson(self) -> Lesson:
+        detail_parts = [
+            p
+            for p in (self.extra_description, self.schedule_description)
+            if p and p != self.subject_name
+        ]
+        event_text = " • ".join(dict.fromkeys(detail_parts))
+        return Lesson(
+            id=self.id,
+            date_at=self.date_at,
+            start_time=self.start_time,
+            end_time=self.end_time,
+            time_slot_display=self.time_slot_display,
+            position=self.position,
+            subject_name=self.subject_name,
+            room_code=self.room_code,
+            teacher_name=self.teacher_name,
+            class_name="",
+            is_substitution=self.is_substitution,
+            change=self.raw.get("Substitution"),
+            visible=not self.is_canceled,
+            change_type=self.change_type,
+            is_canceled=self.is_canceled,
+            is_added=False,
+            is_class_absence=self.is_class_absence,
+            change_reason=self.change_reason,
+            change_note=self.change_note,
+            original_teacher_name=self.original_teacher_name,
+            original_room_code=self.original_room_code,
+            event=event_text,
+            is_extra=True,
+            is_all_day=not self.start_time and not self.end_time,
+            event_kind="extra",
+            raw=self.raw,
+        )
+
+
+@dataclass(slots=True)
+class Vacation:
+    """School holiday, break, or free day from school/vacation."""
+
+    id: int
+    name: str
+    date_from: str
+    date_to: str
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_hebe(cls, raw: dict[str, Any]) -> Vacation:
+        return cls(
+            id=int(raw["Id"]),
+            name=str(raw.get("Name") or ""),
+            date_from=_extract_date_str(raw.get("From") or raw.get("DateFrom")),
+            date_to=_extract_date_str(raw.get("To") or raw.get("DateTo")),
+            raw=raw,
+        )
+
+    def to_lessons(
+        self,
+        *,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[Lesson]:
+        days = _expand_date_range(
+            self.date_from, self.date_to, date_from=date_from, date_to=date_to
+        )
+        return [
+            Lesson(
+                id=self.id,
+                date_at=day,
+                start_time="",
+                end_time="",
+                time_slot_display="",
+                position=0,
+                subject_name=self.name,
+                room_code="",
+                teacher_name="",
+                class_name="",
+                is_substitution=False,
+                change=None,
+                visible=True,
+                event=self.name,
+                is_extra=False,
+                is_all_day=True,
+                event_kind="vacation",
+                raw=self.raw,
+            )
+            for day in days
+        ]
+
+
+@dataclass(slots=True)
+class Trip:
+    """School trip entry from trips/byPupil."""
+
+    id: int
+    trip_id: int
+    date_from: str
+    date_to: str
+    description: str
+    supervisor: str
+    goal: str
+    route: str
+    transport: str
+    start_time: str = ""
+    end_time: str = ""
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_hebe(cls, raw: dict[str, Any]) -> Trip:
+        start_slot = raw.get("StartTimeslot") or {}
+        end_slot = raw.get("EndTimeslot") or {}
+        return cls(
+            id=int(raw["Id"]),
+            trip_id=int(raw.get("TripId") or raw["Id"]),
+            date_from=_extract_date_str(raw.get("From") or raw.get("DateFrom")),
+            date_to=_extract_date_str(raw.get("To") or raw.get("DateTo")),
+            description=str(raw.get("Description") or ""),
+            supervisor=str(raw.get("Supervisor") or ""),
+            goal=str(raw.get("Goal") or ""),
+            route=str(raw.get("Route") or ""),
+            transport=str(raw.get("Transport") or ""),
+            start_time=_normalize_hm(start_slot.get("Start")),
+            end_time=_normalize_hm(end_slot.get("End")),
+            raw=raw,
+        )
+
+    def to_lessons(
+        self,
+        *,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[Lesson]:
+        days = _expand_date_range(
+            self.date_from, self.date_to, date_from=date_from, date_to=date_to
+        )
+        title = self.description or self.goal or self.route
+        if not title:
+            return []
+        details = " • ".join(
+            p for p in (self.goal, self.route, self.transport) if p and p != title
+        )
+        single_day_timed = (
+            self.date_from[:10] == (self.date_to[:10] or self.date_from[:10])
+            and bool(self.start_time)
+            and bool(self.end_time)
+        )
+        start_t = self.start_time if single_day_timed else ""
+        end_t = self.end_time if single_day_timed else ""
+        return [
+            Lesson(
+                id=self.id,
+                date_at=day,
+                start_time=start_t,
+                end_time=end_t,
+                time_slot_display=f"{start_t}-{end_t}" if start_t and end_t else "",
+                position=0,
+                subject_name=title,
+                room_code="",
+                teacher_name=self.supervisor,
+                class_name="",
+                is_substitution=False,
+                change=None,
+                visible=True,
+                event=details,
+                is_extra=False,
+                is_all_day=not single_day_timed,
+                event_kind="trip",
+                raw=self.raw,
+            )
+            for day in days
+        ]
+
+
+@dataclass(slots=True)
+class UserEvent:
+    """User-defined calendar event from userEvents/byPupil."""
+
+    id: int
+    pupil_id: int
+    name: str
+    description: str
+    date_at: str
+    start_time: str
+    end_time: str
+    display_mode: int = 0
+    repeat_mode: int = 0
+    end_at: str = ""
+    is_owner: bool = False
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_all_day(self) -> bool:
+        if not self.start_time and not self.end_time:
+            return True
+        if self.start_time == "00:00" and self.end_time in ("", "00:00", "23:59"):
+            return True
+        return False
+
+    @classmethod
+    def from_hebe(cls, raw: dict[str, Any]) -> UserEvent:
+        return cls(
+            id=int(raw["Id"]),
+            pupil_id=int(raw.get("PupilId") or 0),
+            name=str(raw.get("Name") or ""),
+            description=str(raw.get("Description") or ""),
+            date_at=_extract_date_str(raw.get("DateAt") or raw.get("Date")),
+            start_time=_normalize_hm(raw.get("StartTime")),
+            end_time=_normalize_hm(raw.get("EndTime")),
+            display_mode=int(raw.get("DisplayMode") or 0),
+            repeat_mode=int(raw.get("RepeatMode") or 0),
+            end_at=_extract_date_str(raw.get("EndAt")),
+            is_owner=bool(raw.get("IsOwner", False)),
+            raw=raw,
+        )
+
+    def to_lessons(
+        self,
+        *,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[Lesson]:
+        if not self.name or not self.date_at:
+            return []
+        end_str = self.end_at if (self.end_at and self.repeat_mode == 0) else self.date_at
+        days = _expand_date_range(
+            self.date_at, end_str, date_from=date_from, date_to=date_to
+        )
+        all_day = self.is_all_day or len(days) > 1
+        start_t = "" if all_day else self.start_time
+        end_t = "" if all_day else self.end_time
+        return [
+            Lesson(
+                id=self.id,
+                date_at=day,
+                start_time=start_t,
+                end_time=end_t,
+                time_slot_display=f"{start_t}-{end_t}" if start_t and end_t else "",
+                position=0,
+                subject_name=self.name,
+                room_code="",
+                teacher_name="",
+                class_name="",
+                is_substitution=False,
+                change=None,
+                visible=True,
+                event=self.description,
+                is_extra=False,
+                is_all_day=all_day,
+                event_kind="user_event",
+                raw=self.raw,
+            )
+            for day in days
+        ]
+
+
+def merge_full_schedule(
+    schedule: list[Lesson],
+    changes: list[ScheduleChange | dict[str, Any]] = (),
+    *,
+    extra_schedule: list[ScheduleExtra] = (),
+    vacations: list[Vacation] = (),
+    trips: list[Trip] = (),
+    user_events: list[UserEvent] = (),
+    date_from: date | datetime | None = None,
+    date_to: date | datetime | None = None,
+) -> list[Lesson]:
+    """Merge regular timetable, changes, additional classes, and all-day/custom events."""
+    combined = list(merge_schedule_changes(schedule, list(changes)))
+    existing_day_titles = {
+        (l.date_at[:10], l.subject_name.strip().lower())
+        for l in combined
+        if l.date_at and l.subject_name
+    }
+
+    for extra in extra_schedule:
+        lesson = extra.to_lesson()
+        if lesson.date_at:
+            combined.append(lesson)
+
+    for vac in vacations:
+        for lesson in vac.to_lessons(date_from=date_from, date_to=date_to):
+            key = (lesson.date_at[:10], lesson.subject_name.strip().lower())
+            if key not in existing_day_titles:
+                existing_day_titles.add(key)
+                combined.append(lesson)
+
+    for trip in trips:
+        for lesson in trip.to_lessons(date_from=date_from, date_to=date_to):
+            key = (lesson.date_at[:10], lesson.subject_name.strip().lower())
+            if key not in existing_day_titles:
+                existing_day_titles.add(key)
+                combined.append(lesson)
+
+    for uev in user_events:
+        for lesson in uev.to_lessons(date_from=date_from, date_to=date_to):
+            key = (lesson.date_at[:10], lesson.subject_name.strip().lower())
+            if not lesson.is_all_day or key not in existing_day_titles:
+                if lesson.is_all_day:
+                    existing_day_titles.add(key)
+                combined.append(lesson)
+
+    combined.sort(
+        key=lambda l: (
+            l.date_at[:10],
+            0 if l.is_all_day else 1,
+            l.start_time,
+            l.position,
+            l.id,
+        )
+    )
+    return combined
 
 
 @dataclass(slots=True)

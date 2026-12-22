@@ -24,8 +24,12 @@ from eduvulcan.models import (
     Lesson,
     Message,
     MessageFolder,
+    ScheduleExtra,
     SessionData,
     Student,
+    Trip,
+    UserEvent,
+    Vacation,
 )
 from eduvulcan.storage import MemoryStorage, SessionStorage
 
@@ -225,6 +229,70 @@ class EduVulcanClient:
             )
             or []
         )
+
+    async def get_schedule_extra(
+        self,
+        pupil_id: int | None = None,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[ScheduleExtra]:
+        raw_items = (
+            await self._get_by_pupil(
+                ENDPOINTS["SCHEDULE_EXTRA"],
+                pupil_id,
+                extra={"dateFrom": _fmt_date(date_from), "dateTo": _fmt_date(date_to)},
+            )
+            or []
+        )
+        return [ScheduleExtra.from_hebe(item) for item in raw_items]
+
+    async def get_vacations(
+        self,
+        pupil_id: int | None = None,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[Vacation]:
+        session = (
+            await self.ensure_valid_tokens()
+            if self._auto_refresh
+            else await self._require_session()
+        )
+        student = await self.resolve_student(pupil_id)
+        params = urlencode(
+            {
+                "pupilId": student.pupil_id,
+                "constituentId": student.constituent_id,
+                "dateFrom": _fmt_date(date_from),
+                "dateTo": _fmt_date(date_to),
+                "pageSize": 500,
+            }
+        )
+        url = f"{student.pupil_base_url}/{ENDPOINTS['VACATION']}?{params}"
+        raw_items = await self._http.get(session.keypair, url) or []
+        return [Vacation.from_hebe(item) for item in raw_items]
+
+    async def get_trips(
+        self,
+        pupil_id: int | None = None,
+        date_from: date | datetime | None = None,
+        date_to: date | datetime | None = None,
+    ) -> list[Trip]:
+        raw_items = (
+            await self._get_by_pupil(
+                ENDPOINTS["TRIPS"],
+                pupil_id,
+                extra={"dateFrom": _fmt_date(date_from), "dateTo": _fmt_date(date_to)},
+            )
+            or []
+        )
+        return [Trip.from_hebe(item) for item in raw_items]
+
+    async def get_user_events(
+        self,
+        pupil_id: int | None = None,
+    ) -> list[UserEvent]:
+        raw_items = await self._get_by_pupil(ENDPOINTS["USER_EVENTS"], pupil_id) or []
+        return [UserEvent.from_hebe(item) for item in raw_items]
 
     async def get_homework(
         self,

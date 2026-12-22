@@ -1,5 +1,7 @@
 """Unit tests for typed Hebe response models."""
 
+from datetime import date
+
 from eduvulcan import (
     AttendanceRecord,
     Exam,
@@ -8,7 +10,12 @@ from eduvulcan import (
     Lesson,
     Message,
     ScheduleChange,
+    ScheduleExtra,
     Student,
+    Trip,
+    UserEvent,
+    Vacation,
+    merge_full_schedule,
     merge_schedule_changes,
 )
 
@@ -582,3 +589,108 @@ def test_schedule_change_from_hebe_parses_new_fields():
     assert ch.reason == "Wycieczka szkolna"
     assert ch.class_absence is True
     assert ch.change_type == 4
+
+
+def test_schedule_extra_and_all_day_events_merge_full_schedule():
+    regular = [
+        Lesson.from_hebe(
+            {
+                "Id": 100,
+                "DateAt": "2026-12-22",
+                "TimeSlot": {"Start": "08:00", "End": "08:45", "Display": "08:00-08:45", "Position": 1},
+                "Subject": {"Name": "Matematyka"},
+                "Room": {"Code": "12"},
+                "TeacherPrimary": {"DisplayName": "Teacher One"},
+            }
+        )
+    ]
+    extra = [
+        ScheduleExtra.from_hebe(
+            {
+                "Id": 200,
+                "ScheduleExtraId": 200,
+                "DateAt": "2026-12-22",
+                "ExtraDescription": "Kółko szachowe",
+                "ScheduleDescription": "Zajęcia dodatkowe",
+                "SchedulePupilDescription": "Kółko szachowe",
+                "Teacher": {"DisplayName": "Teacher Two"},
+                "TimeSlot": {"Start": "14:40", "End": "15:25", "Display": "14:40-15:25", "Position": 8},
+                "Room": {"Code": "105"},
+                "Substitution": None,
+            }
+        )
+    ]
+    vacations = [
+        Vacation.from_hebe(
+            {
+                "Id": 300,
+                "Name": "Zimowa przerwa świąteczna",
+                "From": "2026-12-23",
+                "To": "2026-12-31",
+            }
+        )
+    ]
+    trips = [
+        Trip.from_hebe(
+            {
+                "Id": 400,
+                "TripId": 400,
+                "From": "2026-12-22",
+                "To": "2026-12-22",
+                "Description": "Wyjście do muzeum",
+                "Supervisor": "Teacher Three",
+                "Goal": "Wystawa",
+                "Route": "Muzeum",
+                "Transport": "Autobus",
+                "StartTimeslot": None,
+                "EndTimeslot": None,
+            }
+        )
+    ]
+    user_events = [
+        UserEvent.from_hebe(
+            {
+                "Id": 500,
+                "PupilId": 42,
+                "Name": "Dzień bez plecaka",
+                "Description": "Samorząd uczniowski",
+                "DateAt": "2026-12-22",
+                "StartTime": "00:00:00",
+                "EndTime": "00:00:00",
+                "DisplayMode": 0,
+                "RepeatMode": 0,
+                "EndAt": None,
+                "IsOwner": True,
+            }
+        )
+    ]
+
+    merged = merge_full_schedule(
+        regular,
+        [],
+        extra_schedule=extra,
+        vacations=vacations,
+        trips=trips,
+        user_events=user_events,
+        date_from=date(2026, 12, 22),
+        date_to=date(2026, 12, 24),
+    )
+
+    # Dec 22: 2 all-day (trip + user event), 1 regular, 1 extra
+    # Dec 23 & Dec 24: 1 vacation each (clamped from Dec 31 to Dec 24)
+    assert len(merged) == 6
+    dec22 = [item for item in merged if item.date_at == "2026-12-22"]
+    assert len(dec22) == 4
+    assert dec22[0].is_all_day is True
+    assert dec22[1].is_all_day is True
+    assert {dec22[0].event_kind, dec22[1].event_kind} == {"trip", "user_event"}
+    assert dec22[2].subject_name == "Matematyka"
+    assert dec22[2].is_extra is False
+    assert dec22[3].subject_name == "Kółko szachowe"
+    assert dec22[3].is_extra is True
+    assert dec22[3].event_kind == "extra"
+    assert dec22[3].room_code == "105"
+
+    vac_days = [item for item in merged if item.event_kind == "vacation"]
+    assert [v.date_at for v in vac_days] == ["2026-12-23", "2026-12-24"]
+    assert all(v.is_all_day and v.subject_name == "Zimowa przerwa świąteczna" for v in vac_days)
