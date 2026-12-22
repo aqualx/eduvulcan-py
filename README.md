@@ -67,8 +67,12 @@ All methods are `async` and accept an optional `pupil_id: int | None = None` (de
 | `get_grades(pupil_id, period_id=None)` | `grade/byPupil` | Current period grades |
 | `get_grades_summary(pupil_id, period_id=None)` | `grade/summary/byPupil` | Official predicted/final term grades per subject |
 | `get_grades_average(pupil_id, period_id=None)` | `grade/average/byPupil` | Official calculated subject averages |
-| `get_schedule(pupil_id, date_from=None, date_to=None)` | `schedule/byPupil` | Timetable (defaults to today); use `merge_schedule_changes()` to apply changes |
+| `get_schedule(pupil_id, date_from=None, date_to=None)` | `schedule/byPupil` | Timetable (defaults to today); use `merge_schedule_changes()` or `merge_full_schedule()` to merge changes, extra classes, and events |
 | `get_schedule_changes(pupil_id, date_from=None, date_to=None)` | `schedule/changes/byPupil` | Substitutions, cancellations, and timetable changes (`ScheduleChange`) |
+| `get_schedule_extra(pupil_id, date_from=None, date_to=None)` | `schedule/extra/withchanges/byPupil` | Additional / extracurricular classes (`ScheduleExtra`) with substitution handling |
+| `get_vacations(pupil_id, date_from=None, date_to=None)` | `school/vacation` | School holidays, breaks, and free days (`Vacation`) |
+| `get_trips(pupil_id, date_from=None, date_to=None)` | `trips/byPupil` | School trips (`Trip`) |
+| `get_user_events(pupil_id)` | `userEvents/byPupil` | User-created calendar events (`UserEvent`) |
 | `get_homework(pupil_id, date_from=None, date_to=None)` | `homework/byPupil` | Homework assignments |
 | `get_exams(pupil_id, date_from=None, date_to=None)` | `exam/byPupil` | Exams and quizzes |
 | `get_attendance(pupil_id, date_from=None, date_to=None)` | `lesson/byPupil` | Attendance records and lesson topics |
