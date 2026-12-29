@@ -62,3 +62,58 @@ def test_sign_request_get_and_post():
         padding.PKCS1v15(),
         hashes.SHA256(),
     )
+
+
+async def test_bootstrap_generates_keypair_off_event_loop(monkeypatch):
+    import threading
+
+    from eduvulcan import EduVulcanClient, MemoryStorage
+    import eduvulcan.client as client_mod
+    from eduvulcan.models import ApContent
+
+    loop_thread = threading.current_thread()
+    keygen_threads: list[threading.Thread] = []
+    real_generate_keypair = client_mod.generate_keypair
+
+    def tracked_generate_keypair():
+        keygen_threads.append(threading.current_thread())
+        return real_generate_keypair()
+
+    async def fake_fetch_routing_rules(_session):
+        return {}
+
+    async def fake_register_jwt_for_all_tenants(**_kwargs):
+        return ["https://tenant.example/api"]
+
+    async def fake_register_hebe_students(_http, _keypair, _rest_url):
+        return []
+
+    monkeypatch.setattr(client_mod, "generate_keypair", tracked_generate_keypair)
+    monkeypatch.setattr(
+        client_mod,
+        "parse_ap_input",
+        lambda _raw: ApContent(
+            access_token="tok",
+            tokens=["jwt"],
+            email="u@example.invalid",
+            alias="u",
+            given_name="A",
+            surname="B",
+            success=True,
+            error_message=None,
+        ),
+    )
+    monkeypatch.setattr(client_mod, "fetch_routing_rules", fake_fetch_routing_rules)
+    monkeypatch.setattr(client_mod, "register_jwt_for_all_tenants", fake_register_jwt_for_all_tenants)
+    monkeypatch.setattr(client_mod, "register_hebe_students", fake_register_hebe_students)
+
+    storage = MemoryStorage()
+    async with EduVulcanClient(storage=storage) as client:
+        students = await client.bootstrap("{}")
+
+    assert students == []
+    assert len(keygen_threads) == 1
+    assert keygen_threads[0] is not loop_thread
+    saved = await storage.load()
+    assert saved is not None
+    assert len(saved.keypair.fingerprint) == 40

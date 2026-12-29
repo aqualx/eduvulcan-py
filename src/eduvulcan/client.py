@@ -83,7 +83,7 @@ class EduVulcanClient:
                 f"/api/ap indicates login error: {ap.error_message or 'unknown'}"
             )
 
-        keypair = generate_keypair()
+        keypair = await asyncio.to_thread(generate_keypair)
         routing_rules = await fetch_routing_rules(self._http.session)
         rest_urls = await register_jwt_for_all_tenants(
             http=self._http,
